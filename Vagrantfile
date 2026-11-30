@@ -96,6 +96,8 @@ end
   config.vm.box_url = "https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-Vagrant-Vbox-10.2-20260525.0.x86_64.vagrant.virtualbox.box"
   config.vm.synced_folder ".", "/vagrant", disabled: true
 
+  automator_public_key = ENV["RHCE_AUTOMATOR_PUBLIC_KEY"]
+
   nodes.each do |name, settings|
     config.vm.define name do |vm|
       vm.vm.hostname = "#{name}.rhce.test"
@@ -194,6 +196,53 @@ end
 HOSTS
         SHELL
 
+      if name == "control"
+        vm.vm.provision "shell",
+          name: "controller-ssh-key",
+          privileged: false,
+          inline: <<-'SHELL'
+            #!/usr/bin/env bash
+            set -euo pipefail
+
+            install -d -m 0700 "$HOME/.ssh"
+            key="$HOME/.ssh/id_ed25519"
+            if [[ ! -f "$key" ]]; then
+              ssh-keygen -q -t ed25519 -N '' -f "$key"
+            fi
+          SHELL
+      elsif automator_public_key
+        vm.vm.provision "automator-public-key",
+          type: "file",
+          source: automator_public_key,
+          destination: "/tmp/bootstrap_automator.pub"
+
+        if name == "repo"
+          vm.vm.provision "repo-git-access",
+            type: "shell",
+            privileged: false,
+            inline: <<-'SHELL'
+              #!/usr/bin/env bash
+              set -euo pipefail
+              umask 077
+
+              public_key=/tmp/bootstrap_automator.pub
+              ssh-keygen -lf "$public_key" >/dev/null
+              key=$(cat "$public_key")
+              install -d -m 0700 "$HOME/.ssh"
+              authorized_keys="$HOME/.ssh/authorized_keys"
+              touch "$authorized_keys"
+              chmod 0600 "$authorized_keys"
+              if ! grep -qxF -- "$key" "$authorized_keys"; then
+                printf '\n%s\n' "$key" >> "$authorized_keys"
+              fi
+            SHELL
+        else
+          vm.vm.provision "shell",
+            name: "automator-access",
+            path: "bootstrap-automator.sh"
+        end
+      end
+
       if name == "repo"
         vm.vm.provision "shell",
           name: "repository-server",
@@ -263,6 +312,29 @@ SYSTEMD
               http://127.0.0.1/rocky/AppStream/repodata/repomd.xml
 
             echo "Repository server ready: http://192.168.56.20/rocky/"
+          SHELL
+
+        vm.vm.provision "git-repository",
+          type: "shell",
+          privileged: false,
+          inline: <<-'SHELL'
+            #!/usr/bin/env bash
+            set -euo pipefail
+
+            if ! command -v git >/dev/null; then
+              sudo -n dnf -y install git
+            fi
+
+            repo="$HOME/git/rhce-labs.git"
+            if [[ -e "$repo" || -L "$repo" ]]; then
+              if [[ "$(git --git-dir="$repo" rev-parse --is-bare-repository 2>/dev/null)" != true ]]; then
+                echo "Expected an existing bare Git repository at $repo" >&2
+                exit 1
+              fi
+            else
+              mkdir -p "$HOME/git"
+              git init --bare --initial-branch=main "$repo"
+            fi
           SHELL
       end
 
