@@ -19,3 +19,20 @@ done
 
 RHCE_AUTOMATOR_PUBLIC_KEY="$lab_pubkey" vagrant provision repo \
     --provision-with automator-public-key,repo-git-access,git-repository
+
+# Prepare the practice checkout on control once repo and SSH access are ready.
+vagrant ssh control -c 'bash -se' <<'CONTROLLER'
+if ! command -v git >/dev/null; then
+  sudo -n dnf -y install git
+fi
+project="$HOME/ansible"
+remote="vagrant@repo:/home/vagrant/git/rhce-labs.git"
+
+if [[ -e "$project/.git" || -L "$project/.git" ]]; then
+  echo "Keeping existing checkout at $project"
+else
+  mkdir -p "$project"
+  GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new" \
+    git -c init.defaultBranch=main clone "$remote" "$project"
+fi
+CONTROLLER
